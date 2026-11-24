@@ -1,5 +1,6 @@
 import { gunzipSync } from "node:zlib";
 import type { FetchInit, PoliteFetch } from "../types";
+import { createPacing, rateLimitWaitMs, retryAfterMs } from "./pacing";
 
 /**
  * The only place in this project that touches the network.
@@ -146,23 +147,6 @@ const BLOCK_MARKERS: { pattern: RegExp; signal: string }[] = [
   { pattern: /access denied|acc[èe]s refus[ée]/i, signal: "access denied" },
 ];
 
-/**
- * `Retry-After` in either of its two legal forms: seconds, or an HTTP date.
- * Capped, because a server occasionally answers with an hour and nothing good
- * comes of a crawler sleeping through its own run.
- */
-function retryAfterMs(res: Response): number | null {
-  const raw = res.headers.get("retry-after");
-  if (!raw) return null;
-
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds)) return Math.min(seconds * 1000, 120_000);
-
-  const date = Date.parse(raw);
-  if (Number.isNaN(date)) return null;
-  return Math.min(Math.max(date - Date.now(), 0), 120_000);
-}
-
 export function detectBlock(body: string): string | null {
   // Only inspect the head of the document. Block pages are short; a real
   // listing page can legitimately contain the word "captcha" somewhere in a
@@ -228,14 +212,6 @@ export type FetcherOptions = {
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** Ceiling on the adaptive pacing. Past this a source is not worth waiting on. */
-const MAX_DELAY_MS = 120_000;
-/**
- * Clean requests before the pacing is allowed to ease. Deliberately far more
- * than the one bad request that raises it — see `cleanRequests`.
- */
-const CLEAN_REQUESTS_BEFORE_EASING = 10;
-
 /**
  * Build a fetch that will not exceed one request per `delayMs` for this source.
  *
@@ -276,35 +252,11 @@ export function createFetcher(opts: FetcherOptions): PoliteFetch {
     doFetch = fetch,
   } = opts;
 
-  let nextAllowedAt = 0;
-  /**
-   * The pacing actually in force, which starts at the portal's stated
-   * crawl-delay and only ever increases — see the 429 branch below.
-   */
-  let currentDelay = delayMs;
-  /**
-   * Consecutive requests served without a 429, for easing the pacing back down.
-   *
-   * The slowdown above is one-way: `currentDelay` only ever grows within a
-   * pass. That is right while a portal is saying "not this fast" and wrong for
-   * every request after it has stopped saying so — and on Superimmo it was
-   * most of the night. On 2026-09-07 its FIRST page, Saint-Tropez, drew four
-   * 429s and took the pacing from ten seconds to a hundred and twenty; every
-   * page afterwards paid that, including eleven communes that never complained
-   * once. Discovery took forty-five minutes to make about fifteen requests.
-   *
-   * So: come back down, slowly and only on evidence. Ten clean requests in a
-   * row buys a 25% cut, floored at the delay we chose in the first place. That
-   * is roughly a dozen good pages to undo one bad one — far more cautious than
-   * the 1.5× jump up, which is the right asymmetry when the cost of being
-   * wrong is annoying someone who has already asked us to slow down.
-   */
-  let cleanRequests = 0;
+  /** The crawl delay, raised by 429s and eased on evidence — see pacing.ts. */
+  const pacing = createPacing({ delayMs, now, sleep });
 
   return async function politeFetch(url: string, request: FetchInit = {}): Promise<string> {
-    const wait = nextAllowedAt - now();
-    if (wait > 0) await sleep(wait);
-    nextAllowedAt = now() + currentDelay;
+    await pacing.turn();
 
     let lastErr: unknown;
     /**
@@ -378,20 +330,8 @@ export function createFetcher(opts: FetcherOptions): PoliteFetch {
           throw new BlockedError(url, `HTTP 403${await refusalDetail(res)}`);
         }
         if (res.status === 429) {
-          const wait = retryAfterMs(res) ?? Math.max(delayMs, 5_000) * Math.pow(2, attempt);
-
-          /**
-           * Slow down for everything that follows, not just for this URL.
-           *
-           * A 429 is about our overall rate, so retrying this one page while
-           * continuing to ask for the next at the old speed just earns another
-           * 429. The delay ratchets up and never back down within a run: the
-           * portal has told us its limit and there is no reason to go looking
-           * for it again a minute later.
-           */
-          currentDelay = Math.min(Math.max(currentDelay * 1.5, wait), MAX_DELAY_MS);
-
-          cleanRequests = 0;
+          const wait = rateLimitWaitMs(retryAfterMs(res.headers.get("retry-after"), now()), delayMs, attempt);
+          pacing.slowDown(wait);
           rateLimitHits += 1;
           if (rateLimitHits >= rateLimitAttempts) {
             // Not a refusal — a rate we cannot meet right now. The listing
@@ -400,11 +340,10 @@ export function createFetcher(opts: FetcherOptions): PoliteFetch {
           }
           console.warn(
             `[fetch] 429 at ${url} — waiting ${Math.round(wait / 1000)}s ` +
-              `(pacing now ${Math.round(currentDelay / 1000)}s between requests, ` +
+              `(pacing now ${Math.round(pacing.currentDelayMs() / 1000)}s between requests, ` +
               `${rateLimitHits}/${rateLimitAttempts})`,
           );
-          await sleep(wait);
-          nextAllowedAt = now() + currentDelay;
+          await pacing.pause(wait);
           continue;
         }
         if (res.status === 404 || res.status === 410) {
@@ -424,22 +363,7 @@ export function createFetcher(opts: FetcherOptions): PoliteFetch {
         const signal = request.json ? null : detectBlock(body);
         if (signal) throw new BlockedError(url, signal);
 
-        if (currentDelay > delayMs) {
-          cleanRequests += 1;
-          if (cleanRequests >= CLEAN_REQUESTS_BEFORE_EASING) {
-            cleanRequests = 0;
-            const eased = Math.max(delayMs, Math.round(currentDelay * 0.75));
-            if (eased !== currentDelay) {
-              currentDelay = eased;
-              console.log(
-                `[fetch] ${CLEAN_REQUESTS_BEFORE_EASING} clean requests — easing back to ` +
-                  `${Math.round(currentDelay / 1000)}s between requests` +
-                  (currentDelay === delayMs ? " (the configured rate)" : ""),
-              );
-            }
-          }
-        }
-
+        pacing.served();
         return body;
       } catch (err) {
         lastErr = err;

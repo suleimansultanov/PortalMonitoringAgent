@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { etreproprioAdapter, sizesFromText } from "./etreproprio";
+import { BlockedError, RateLimitedError } from "../runner/fetcher";
 import { resolveCommune } from "../communes";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -250,6 +251,39 @@ test("a page of nothing but neighbours does not read as the end of the commune",
 
   assert.equal(out.length, 2, "the listing on page three has to survive page two");
   assert.ok(out.some((u) => u.includes("immobilier-4-")));
+});
+
+test("a rate limit that would not clear stops the walk; a block only cuts its commune short", async () => {
+  /**
+   * 2026-11-23: Cloudflare answered 429 from the eighteenth index page on, and
+   * the walk carried on through 33 more, each refused. With the fetcher now
+   * waiting a 429 out for about five minutes a page, carrying on would cost
+   * that again for every commune left — so the limit ends discovery, and the
+   * run reads a discovery that threw as incomplete: nothing delisted.
+   */
+  const ctx = (err: Error) => ({
+    fetch: async (url: string) => {
+      if (url.includes("ramatuelle")) return '<a href="/immobilier-1-vente-villa-a-ramatuelle-ramatuelle">x</a>';
+      throw err;
+    },
+    communeInsee: ["83101", "83119"],
+    config: {
+      host: "https://www.etreproprio.com",
+      communeSlugs: { "83101": "ramatuelle", "83119": "saint-tropez" },
+      types: ["maison"],
+      maxPages: 1,
+    },
+    incomplete: () => {},
+  });
+
+  const walk = async (err: Error) => {
+    const out: string[] = [];
+    for await (const item of etreproprioAdapter.discover(ctx(err))) out.push(item.externalId);
+    return out;
+  };
+
+  await assert.rejects(() => walk(new RateLimitedError("https://www.etreproprio.com/x", 6)), RateLimitedError);
+  assert.deepEqual(await walk(new BlockedError("https://www.etreproprio.com/x", "HTTP 403")), ["1"]);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

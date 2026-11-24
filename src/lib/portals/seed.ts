@@ -118,7 +118,8 @@ function sourceSeeds(): SourceSeed[] {
       name: "Etreproprio",
       hosts: ["etreproprio.com", "www.etreproprio.com"],
       baseUrl: "https://www.etreproprio.com",
-      crawlDelayMs: 1000,
+      /** See `defaultCrawlDelayMs` in adapters/etreproprio.ts — 1000 until 2026-11-23. */
+      crawlDelayMs: 3000,
       permissionNote:
         "robots.txt: Allow: / with /immobilier-recherche disallowed — we walk the " +
         "per-commune index pages, not the search. Checked 2026-08-25. " +
@@ -126,7 +127,10 @@ function sourceSeeds(): SourceSeed[] {
         "client, /sitemap.xml answers 403 and robots.txt advertises no sitemap, so " +
         "the only route left to what robots.txt permits is a browser. " +
         "Their robots.txt also carries Content-Signal: search=yes, ai-train=no — " +
-        "this corpus must never be used to train a model.",
+        "this corpus must never be used to train a model. " +
+        "Re-checked 2026-11-23: still no crawl-delay, ?page=N on the commune pages " +
+        "not disallowed; Content-Signal now reads ai-train=yes, and we still do " +
+        "not train on it.",
       config: {
         host: "https://www.etreproprio.com",
         communeSlugs: ETREPROPRIO_SLUGS,
@@ -146,9 +150,17 @@ function sourceSeeds(): SourceSeed[] {
          * raised safely.
          */
         /**
-         * Irrelevant here, and the number is left high only as a reminder why.
+         * Their index pages through the whole catalogue since about
+         * 2026-11-18: Cavalaire houses state 247, served 60 a page over five
+         * pages, and page 12 answers 404 (measured 2026-11-23). Of page 2's
+         * sixty, fifty were rows we held as delisted — the window below had been
+         * delisting what it could not see. The walk still stops at the first
+         * page that adds nothing, so 250 only bounds a runaway.
          *
-         * Etreproprio has no pagination. `?page=N` is accepted and ignored:
+         * What follows held until then, and is kept because it explains the
+         * delisted rows that came back:
+         *
+         * Etreproprio had no pagination. `?page=N` was accepted and ignored:
          * page 1 and page 2 return the identical 60 links, measured from inside
          * the crawl on 2026-08-30 with COLLECT_DEBUG_PAGES=1. One index page
          * carries sixty listings and that is the whole of what they serve.

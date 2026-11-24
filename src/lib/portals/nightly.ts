@@ -7,6 +7,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { portalListings, portalSources } from "@/lib/db/schema";
 import { collectionCommunes, communesForSource } from "./runner/run";
+import { listAdapters } from "./registry";
 import { communeSliceForDay } from "./communes";
 import { resolveCommuneIdentities } from "./matching/resolve";
 import { auditLine } from "./dedupAudit";
@@ -452,13 +453,17 @@ async function preflight(): Promise<number> {
     if (mode.startsWith("browser")) needsBrowser = true;
     const communes = await communesForSource(r.id);
     const budget = Number(cfg.refreshBudgetMinutes) > 0 ? Number(cfg.refreshBudgetMinutes) : 45;
-    const refreshPerNight = Math.floor((budget * 60_000) / r.crawlDelayMs);
+    // The delay a pass will use: the slower of the row and the adapter (run.ts).
+    const declared = listAdapters().find((a) => a.key === r.key)?.defaultCrawlDelayMs ?? 0;
+    const delayMs = Math.max(r.crawlDelayMs, declared);
+    const refreshPerNight = Math.floor((budget * 60_000) / delayMs);
 
     const state = r.enabled ? "on " : "OFF";
     console.log(
-      `  ${r.key.padEnd(13)} ${state}  ${String(r.crawlDelayMs / 1000).padStart(2)}s  ` +
+      `  ${r.key.padEnd(13)} ${state}  ${String(delayMs / 1000).padStart(2)}s  ` +
         `${mode.padEnd(17)} ${String(communes.length).padStart(2)} communes  ` +
-        `refresh ≤${refreshPerNight}/night`,
+        `refresh ≤${refreshPerNight}/night` +
+        (declared > r.crawlDelayMs ? `  (row says ${r.crawlDelayMs / 1000}s — npm run db:seed)` : ""),
     );
 
     if (r.enabled && communes.length === 0) {

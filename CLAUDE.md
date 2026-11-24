@@ -145,6 +145,15 @@ before it went in: +135 cards back, ~13 new duplicates, welded 18 → 5.
   751 of the client's cards and were the cover of 13, and the client's contract
   refused all 764 under whichever portal led the card, SeLoger first (fixed
   2026-11-07). Keep only absolute `https://` photos; never make `/_ipx/` absolute.
+- **Etreproprio's index pages through the whole catalogue since about 18 Nov
+  2026, and its Cloudflare rate limits the runner.** Before, `?page=N` repeated
+  page 1: we saw about 60 links per type and commune and delisted everything
+  outside that window (23 Nov: 50 of the 60 Cavalaire houses on page 2 were rows
+  we held as delisted). Those come back as "new" over the first nights, an hour
+  of fetching a night (`fetchBudgetMinutes`), three seconds apart. A 429 is "not
+  this fast" in the browser path too since 23 Nov (`runner/pacing.ts`): it is
+  waited out and slows the pass; only a 403 or a challenge is a refusal. Until
+  then a 429 counted as one, and six nights stopped on "the door is shut".
 - **Superimmo serves an intermittent CAPTCHA.** Do not build around it; the
   route is a partner agreement. Med-Estates already advertises there.
 - **A gulf agency's homes abroad arrive filed under its own town.** Immocenter

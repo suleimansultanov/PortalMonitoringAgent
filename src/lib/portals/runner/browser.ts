@@ -1,5 +1,6 @@
 import type { PoliteFetch } from "../types";
-import { BlockedError, FetchFailedError, detectBlock } from "./fetcher";
+import { BlockedError, FetchFailedError, RateLimitedError, detectBlock } from "./fetcher";
+import { createPacing, rateLimitWaitMs, retryAfterMs } from "./pacing";
 
 /**
  * Fetching through a real browser.
@@ -44,7 +45,7 @@ type Page = {
   waitForSelector(selector: string, opts: Record<string, unknown>): Promise<unknown>;
   close(): Promise<void>;
 };
-type Response_ = { status(): number };
+type Response_ = { status(): number; headers(): Record<string, string> };
 
 export type BrowserFetcherOptions = {
   delayMs: number;
@@ -131,12 +132,42 @@ export type BrowserFetcherOptions = {
   readySelector?: string;
   /** How long to wait for `readySelector` before giving up on it. */
   readyTimeoutMs?: number;
+  /**
+   * How many 429s one page may draw before it fails as rate limited — the
+   * same separate, longer patience as `FetcherOptions.rateLimitAttempts`.
+   */
+  rateLimitAttempts?: number;
+  /** Injectable for tests, with `launch` standing in for Playwright's chromium. */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  launch?: (o: Record<string, unknown>) => Promise<Browser>;
 };
 
 export type BrowserSession = {
   fetch: PoliteFetch;
   close: () => Promise<void>;
 };
+
+async function loadChromium(): Promise<{ launch(o: Record<string, unknown>): Promise<Browser> }> {
+  try {
+    /**
+     * Imported lazily, and by a name TypeScript will not try to resolve at
+     * build time. Most sources never need a browser, and Playwright is a heavy
+     * dependency to load into a process that is only going to fetch XML — but
+     * more practically, the project has to typecheck and deploy on machines
+     * where it is not installed at all.
+     */
+    const mod = (await import(/* webpackIgnore: true */ "playwright" as string)) as {
+      chromium: { launch(o: Record<string, unknown>): Promise<Browser> };
+    };
+    return mod.chromium;
+  } catch {
+    throw new Error(
+      "Browser mode needs Playwright. Install it with `npm i -D playwright` and " +
+        "`npx playwright install chromium`, or set this source back to fetchMode: 'http'.",
+    );
+  }
+}
 
 /**
  * One browser for a whole run, one page per request.
@@ -155,27 +186,11 @@ export async function createBrowserSession(
     waitUntil = "domcontentloaded",
     readySelector,
     readyTimeoutMs = 5_000,
+    rateLimitAttempts = 6,
+    now = () => Date.now(),
   } = opts;
 
-  let chromium: { launch(o: Record<string, unknown>): Promise<Browser> };
-  try {
-    /**
-     * Imported lazily, and by a name TypeScript will not try to resolve at
-     * build time. Most sources never need a browser, and Playwright is a heavy
-     * dependency to load into a process that is only going to fetch XML — but
-     * more practically, the project has to typecheck and deploy on machines
-     * where it is not installed at all.
-     */
-    const mod = (await import(/* webpackIgnore: true */ "playwright" as string)) as {
-      chromium: { launch(o: Record<string, unknown>): Promise<Browser> };
-    };
-    chromium = mod.chromium;
-  } catch {
-    throw new Error(
-      "Browser mode needs Playwright. Install it with `npm i -D playwright` and " +
-        "`npx playwright install chromium`, or set this source back to fetchMode: 'http'.",
-    );
-  }
+  const chromium = opts.launch ? { launch: opts.launch } : await loadChromium();
 
   const browser = await chromium.launch({
     headless: opts.headless !== false,
@@ -206,50 +221,37 @@ export async function createBrowserSession(
       : {}),
   });
 
-  let nextAllowedAt = 0;
+  /** The crawl delay, raised by 429s and eased on evidence — see pacing.ts. */
+  const pacing = createPacing({ delayMs, now, sleep: opts.sleep, label: "browser" });
 
-  const fetch: PoliteFetch = async (url: string) => {
-    const wait = nextAllowedAt - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    nextAllowedAt = Date.now() + delayMs;
-
+  /**
+   * One page load: the document, or the portal's "not this fast" with what it
+   * said. Every other refusal or failure throws.
+   */
+  const load = async (
+    url: string,
+  ): Promise<{ html: string } | { limited: { retryAfter: string | null; detail: string } }> => {
     const page = await context.newPage();
     try {
       const response = await page.goto(url, { waitUntil, timeout: timeoutMs });
       const status = response?.status() ?? 0;
 
-      if (status === 403 || status === 429) {
-        /**
-         * Read what the refusal says before throwing it away.
-         *
-         * The browser path discarded the body of every 403 exactly as the HTTP
-         * path did, and cost us the same day of guessing on SMC. Protection
-         * vendors name themselves; "DataDome" and "their own rule" want
-         * different answers. Wrapped, because a diagnostic that throws turns a
-         * bad night into a worse one.
-         */
-        let detail = "";
-        try {
-          const shown = (await page.content())
-            .replace(/<script[\s\S]*?<\/script>/gi, " ")
-            .replace(/<[^>]+>/g, " ")
-            .replace(/\s+/g, " ")
-            .trim();
-          /**
-           * The Ray ID first, because it is the one part of a Cloudflare block
-           * page that is worth anything to anybody. The site owner can paste it
-           * into their own dashboard and see exactly which rule fired on which
-           * request — which turns "your site blocks us" into a question they
-           * can answer in a minute. The prose around it is the same on every
-           * blocked request in the world.
-           */
-          const ray = shown.match(/Ray ID:\s*([0-9a-f]+)/i)?.[1];
-          if (ray) detail = ` — Cloudflare block, Ray ID ${ray}`;
-          else if (shown) detail = ` — page said: ${shown.slice(0, 200)}`;
-        } catch {
-          // Nothing to add. The status is the fact.
-        }
-        throw new BlockedError(url, `HTTP ${status}${detail}`);
+      /**
+       * 429 is "not this fast", 403 is "no" — the browser path told them apart
+       * only from 2026-11-23. Before, a 429 was thrown as a block, three of
+       * those in a row stopped the pass as a shut door, and Etreproprio stored
+       * nothing for six nights while Cloudflare was only rate limiting us.
+       */
+      if (status === 429) {
+        return {
+          limited: {
+            retryAfter: response?.headers()["retry-after"] ?? null,
+            detail: await refusalDetail(page),
+          },
+        };
+      }
+      if (status === 403) {
+        throw new BlockedError(url, `HTTP ${status}${await refusalDetail(page)}`);
       }
       if (status === 404 || status === 410) {
         throw new FetchFailedError(url, status, `not found (${status})`);
@@ -279,9 +281,31 @@ export async function createBrowserSession(
       const signal = detectBlock(html);
       if (signal) throw new BlockedError(url, signal);
 
-      return html;
+      return { html };
     } finally {
       await page.close();
+    }
+  };
+
+  const fetch: PoliteFetch = async (url: string) => {
+    await pacing.turn();
+    for (let hits = 1; ; hits++) {
+      const got = await load(url);
+      if ("html" in got) {
+        pacing.served();
+        return got.html;
+      }
+      const wait = rateLimitWaitMs(retryAfterMs(got.limited.retryAfter, now()), delayMs, hits);
+      pacing.slowDown(wait);
+      // Not a refusal — a rate we cannot meet right now. The listing fails;
+      // the pass carries on at the slower rate (see `isRefusal` in run.ts).
+      if (hits >= rateLimitAttempts) throw new RateLimitedError(url, hits);
+      console.warn(
+        `[browser] 429 at ${url}${got.limited.detail} — waiting ${Math.round(wait / 1000)}s ` +
+          `(pacing now ${Math.round(pacing.currentDelayMs() / 1000)}s between requests, ` +
+          `${hits}/${rateLimitAttempts})`,
+      );
+      await pacing.pause(wait);
     }
   };
 
@@ -292,6 +316,37 @@ export async function createBrowserSession(
       await browser.close();
     },
   };
+}
+
+/**
+ * Read what a refusal says before throwing it away.
+ *
+ * The browser path discarded the body of every 403 exactly as the HTTP path
+ * did, and cost us the same day of guessing on SMC. Protection vendors name
+ * themselves; "DataDome" and "their own rule" want different answers. Wrapped,
+ * because a diagnostic that throws turns a bad night into a worse one.
+ */
+async function refusalDetail(page: Page): Promise<string> {
+  try {
+    const shown = (await page.content())
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    /**
+     * The Ray ID first, because it is the one part of a Cloudflare block page
+     * that is worth anything to anybody. The site owner can paste it into their
+     * own dashboard and see exactly which rule fired on which request — which
+     * turns "your site blocks us" into a question they can answer in a minute.
+     * The prose around it is the same on every blocked request in the world.
+     */
+    const ray = shown.match(/Ray ID:\s*([0-9a-f]+)/i)?.[1];
+    if (ray) return ` — Cloudflare block, Ray ID ${ray}`;
+    if (shown) return ` — page said: ${shown.slice(0, 200)}`;
+  } catch {
+    // Nothing to add. The status is the fact.
+  }
+  return "";
 }
 
 /** The host of a proxy URL, for logging. Never the credentials. */

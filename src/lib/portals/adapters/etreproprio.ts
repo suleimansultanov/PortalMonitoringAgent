@@ -10,7 +10,7 @@ import {
 import { extractJsonLd, firstOffer, nodesOfType, num, readAddress, str } from "../jsonld";
 import { ETREPROPRIO_SLUGS } from "../communePaths";
 import { GULF_OF_SAINT_TROPEZ } from "../communes";
-import { isPastLastPage } from "../runner/fetcher";
+import { RateLimitedError, isPastLastPage } from "../runner/fetcher";
 import { addressableCommunes } from "./unconfigured";
 
 /**
@@ -36,8 +36,29 @@ export const etreproprioAdapter: PortalAdapter = {
   name: "Etreproprio",
   hosts: ["etreproprio.com", "www.etreproprio.com"],
   discoveryMode: "index",
-  defaultCrawlDelayMs: 1000,
-  /** Its index shows a window of about 60 links a commune: 130 held rows unseen for 30 days on 2026-11-08, 7 of 10 sampled answering 410. */
+  /**
+   * Three seconds since 2026-11-23; one before. Their robots.txt states no
+   * crawl-delay. From 18 Nov Cloudflare answered the GitHub runner 429 after
+   * some twenty to forty index pages a second apart, already in discovery — the
+   * same week their index began to page through the whole catalogue, so a pass
+   * now asks for several times the pages it used to. The fetcher also slows down
+   * on its own at the first 429 (pacing.ts); this is the rate it starts from.
+   */
+  defaultCrawlDelayMs: 3000,
+  /**
+   * A night's listing fetches stop after an hour and the rest roll over. Once
+   * the index served the whole catalogue (2026-11-18), some 2 000 listings we
+   * held as delisted came back as "new" at once; at three seconds apart that is
+   * nearer two hours than one, against a portal that had just rate limited us.
+   */
+  fetchBudgetMinutes: 60,
+  /**
+   * Held rows the index no longer shows, re-read by URL each night. Set on
+   * 2026-11-08 while their index showed a window of about 60 links a commune
+   * (130 held rows unseen for 30 days, 7 of 10 sampled answering 410). The index
+   * has paged since about 18 Nov, so fewer rows should need it; kept for the
+   * communes a cut-short discovery leaves unseen.
+   */
   verifyUnseenPerNight: 150,
 
   async *discover(ctx: DiscoverContext): AsyncIterable<DiscoveredListing> {
@@ -81,6 +102,14 @@ export const etreproprioAdapter: PortalAdapter = {
           try {
             html = await ctx.fetch(url);
           } catch (err) {
+            /**
+             * A rate limit that did not clear while one page waited it out
+             * (six tries, about five minutes) will not clear for the next
+             * commune either: each would wait as long again, for hours. Stop the
+             * walk; the run treats a discovery that threw as incomplete, so
+             * nothing is delisted, and what was found is still fetched.
+             */
+            if (err instanceof RateLimitedError) throw err;
             if (isPastLastPage(err)) {
               if (page > 1) break;
               cutShort = `the ${type} URL is missing (${(err as Error).message}) — check the slug`;

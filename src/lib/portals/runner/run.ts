@@ -1134,10 +1134,11 @@ export async function runSource(opts: RunOptions): Promise<RunSummary> {
      * next pass picks them up without being told.
      *
      * Absent by default. Every source that finishes inside its window keeps
-     * fetching everything it discovered, exactly as before.
+     * fetching everything it discovered, exactly as before. The source row
+     * overrides what the adapter declares.
      */
-    const fetchBudgetMs =
-      Number(cfg.fetchBudgetMinutes) > 0 ? Number(cfg.fetchBudgetMinutes) * 60_000 : null;
+    const fetchBudgetMinutes = Number(cfg.fetchBudgetMinutes ?? adapter.fetchBudgetMinutes ?? 0);
+    const fetchBudgetMs = fetchBudgetMinutes > 0 ? fetchBudgetMinutes * 60_000 : null;
     const fetchStartedAt = Date.now();
     /** Set when a refusal streak is to be answered with a fresh session. */
     let restartWanted = false;

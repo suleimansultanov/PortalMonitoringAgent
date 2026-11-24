@@ -262,6 +262,13 @@ export type PortalAdapter = {
   verifyUnseenPerNight?: number;
 
   /**
+   * Minutes of listing fetches a pass may spend before the rest roll over to
+   * the next night (see `fetchBudgetMs` in runner/run.ts). The source row's
+   * `fetchBudgetMinutes` overrides it. Absent is no budget.
+   */
+  fetchBudgetMinutes?: number;
+
+  /**
    * Enumerate what is live right now. Async iterable rather than an array so a
    * paginated crawl streams instead of buffering thousands of URLs, and so the
    * runner can stop early when a source is clearly misbehaving.
