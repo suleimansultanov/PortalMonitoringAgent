@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { etreproprioAdapter, sizesFromText } from "./etreproprio";
+import { etreproprioAdapter, pageFacts, sizesFromText } from "./etreproprio";
 import { BlockedError, RateLimitedError } from "../runner/fetcher";
 import { resolveCommune } from "../communes";
 
@@ -251,6 +251,53 @@ test("a page of nothing but neighbours does not read as the end of the commune",
 
   assert.equal(out.length, 2, "the listing on page three has to survive page two");
   assert.ok(out.some((u) => u.includes("immobilier-4-")));
+});
+
+test("an advert priced N.C. has no Product node and is read from its page, price on request", () => {
+  /**
+   * 2026-11-30: about 24 live adverts a night failed as "no Product node in
+   * JSON-LD" — Etreproprio publishes the Product only when a price is given.
+   * The saved page is the real one: villa in Cavalaire, 350 m², plot 1 513 m²,
+   * 7 rooms, BAC Estate, "N.C." where the price goes.
+   */
+  const html = fs.readFileSync(path.join(HERE, "../__fixtures__/etreproprio-16164192-nc.html"), "utf8");
+  const res = etreproprioAdapter.parse(
+    html,
+    "https://www.etreproprio.com/immobilier-16164192-vente-super-cavalaire-villa-contemporaine-d-exception-cavalaire-sur-mer",
+  );
+  assert.equal(res.status, "partial", "failed" === res.status ? res.error : "");
+  assert.ok("listing" in res);
+  const l = res.listing;
+  assert.equal(l.priceEur, null);
+  assert.equal(l.raw?.priceOnRequest, true);
+  assert.equal(l.title, "SUPER CAVALAIRE - Villa contemporaine d'exception.");
+  assert.equal(l.propertyType, "Maison");
+  assert.equal(l.agencyName, "BAC Estate");
+  assert.equal(l.areaM2, 350);
+  assert.equal(l.landM2, 1513);
+  assert.equal(l.rooms, 7, "the advert's own block, not the 12 rooms of a Cannes villa in the similar-listings strip");
+  assert.equal(l.communeRaw, "Cavalaire-sur-Mer");
+  assert.ok(l.description?.startsWith("Située dans un secteur très prisé"));
+  assert.ok(l.imageUrls.length > 0 && l.imageUrls.every((u) => u.startsWith("https://")));
+});
+
+test("on a priced page the same passage reads the price the Product states", () => {
+  // The page reading is checked against the structured figure on a real page.
+  const html = fs.readFileSync(path.join(HERE, "../__fixtures__/etreproprio-27467187-priced.html"), "utf8");
+  const facts = pageFacts(html);
+  assert.ok(facts);
+  assert.equal(facts.priceEur, 445000);
+  assert.equal(facts.priceOnRequest, false);
+  assert.equal(facts.agency, "Swixim Golfe de Saint-Tropez");
+  assert.deepEqual(facts.characteristics, { areaM2: 64, landM2: null, rooms: 3 });
+});
+
+test("a page with neither a Product nor an advert still fails", () => {
+  const res = etreproprioAdapter.parse(
+    "<html><head><title>Êtreproprio</title></head><body><h1>Page introuvable</h1></body></html>",
+    "https://www.etreproprio.com/immobilier-1-vente-maison-cogolin",
+  );
+  assert.equal(res.status, "failed");
 });
 
 test("a rate limit that would not clear stops the walk; a block only cuts its commune short", async () => {

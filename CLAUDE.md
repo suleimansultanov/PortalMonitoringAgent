@@ -389,7 +389,9 @@ S3, ~500 kB each — narrow it, and warn before running it on mobile data)
   `AI_FACTS_CAP_USD`; it needs the `ANTHROPIC_API_KEY` secret, and skips without.
   `npm run ai:facts -- --estimate` costs nothing; a paid run needs `--max-usd`.
 - **A null `priceEur` is not "on request".** Only `raw.priceOnRequest = true`
-  is — four adapters set it (Green-Acres, Figaro, Figaro Immobilier, SMC). The
+  is — five adapters set it (Green-Acres, Figaro, Figaro Immobilier, SMC, and
+  Etreproprio since 2026-11-30: an "N.C." advert has no Product node and is read
+  from its page, `pageFacts` in its adapter). The
   rest of the nulls are prices the parser did not read, and the screens and
   `/api/v1` say so (`priceOnRequest`). On 2026-10-07, 170 of 228 nulls were
   unread, not withheld.

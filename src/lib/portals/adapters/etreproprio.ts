@@ -203,7 +203,7 @@ export const etreproprioAdapter: PortalAdapter = {
 
     const nodes = extractJsonLd(html);
     const product = nodesOfType(nodes, "Product")[0] ?? null;
-    if (!product) return { status: "failed", error: "no Product node in JSON-LD" };
+    if (!product) return parseFromPage(html, url, externalId);
 
     const listing = emptyListing(externalId, url);
     listing.raw = { product };
@@ -250,6 +250,106 @@ export const etreproprioAdapter: PortalAdapter = {
       : { status: "partial", listing, missing };
   },
 };
+
+/**
+ * A listing whose page carries no Product node: its price is "N.C.".
+ *
+ * Etreproprio publishes the Product only for a priced advert. Where the agency
+ * gives no price — "N.C.", non communiqué, in the box where the figure goes —
+ * the page has an Organization node and nothing else, while the advert itself is
+ * all there: headline, surface, rooms, plot, description, agency, photos.
+ * Refusing those pages cost about 24 live adverts a night from 25 Nov 2026,
+ * once the index paged through the whole catalogue: never stored, so "new" and
+ * fetched again every night, and each night graded "24 of 37 failed".
+ *
+ * Read from the page instead, by its words rather than its classes: the price
+ * box and the agency sit between "Signaler cette annonce" and "Contacter
+ * l'agence" on every advert, priced or not ("445 000 € … Ce bien est proposé
+ * par Swixim…"). A page without a headline or without that passage is not an
+ * advert we can read, and fails as before.
+ */
+function parseFromPage(html: string, url: string, externalId: string): ParseResult {
+  const facts = pageFacts(html);
+  if (!facts) return { status: "failed", error: "no Product node in JSON-LD, and no advert on the page" };
+
+  const listing = emptyListing(externalId, url);
+  listing.title = facts.title;
+  listing.description = facts.description;
+  listing.propertyType = facts.type;
+  listing.agencyName = facts.agency;
+  if (facts.priceEur !== null) listing.priceEur = facts.priceEur;
+  listing.raw = {
+    product: null,
+    fromPage: true,
+    ...(facts.priceOnRequest ? { priceOnRequest: true } : {}),
+  };
+
+  applyDomFields(html, listing);
+  /**
+   * The advert's own "Caractéristiques" block wins over the page-wide reading:
+   * that one also reads the "similar listings" strip, and on 2026-11-30 gave a
+   * 7-room villa 12 rooms ("Cannes 12 pièces") and a flat a 377 m² plot. Only
+   * here for now; the priced path still reads the page — see the note there.
+   */
+  const c = facts.characteristics;
+  listing.areaM2 = c.areaM2 ?? listing.areaM2;
+  listing.landM2 = c.areaM2 !== null ? c.landM2 : listing.landM2;
+  listing.rooms = c.rooms ?? listing.rooms;
+  applyCommuneFromUrl(url, listing);
+
+  const missing: string[] = [];
+  if (listing.priceEur === null) missing.push("priceEur");
+  if (listing.areaM2 === null) missing.push("areaM2");
+  return missing.length === 0 ? { status: "ok", listing } : { status: "partial", listing, missing };
+}
+
+/** What an advert page states outside its JSON-LD. Null when it is not an advert page. */
+export function pageFacts(html: string): {
+  title: string;
+  description: string | null;
+  type: string | null;
+  agency: string;
+  priceEur: number | null;
+  priceOnRequest: boolean;
+  characteristics: { areaM2: number | null; landM2: number | null; rooms: number | null };
+} | null {
+  const $ = cheerio.load(html);
+  const pageTitle = $("title").first().text().trim();
+  $("script, style, noscript").remove();
+
+  const title = $("h1").first().text().replace(/\s+/g, " ").trim();
+  const text = $("body").text().replace(/\s+/g, " ");
+  const slot = text.match(/Signaler cette annonce\s*(.{1,60}?)\s*Ce bien est proposé par\s*(.{1,80}?)\s*Contacter l'agence/);
+  if (!title || !slot) return null;
+
+  // "Caractéristiques 83240 Cavalaire-Sur-Mer Surface 350 m² Terrain 1 513 m² Pièces 7 DPE …"
+  const block = text.match(/Caractéristiques\s*(.{0,200}?)\s*DPE/)?.[1] ?? "";
+  const figure = (re: RegExp) => {
+    const n = num(block.match(re)?.[1] ?? null);
+    return n !== null && n > 0 ? n : null;
+  };
+  const characteristics = {
+    areaM2: figure(/Surface\s*(\d[\d\s.,]*?)\s*m²/),
+    landM2: figure(/Terrain\s*(\d[\d\s.,]*?)\s*m²/),
+    rooms: figure(/Pièces\s*(\d+)/),
+  };
+
+  const priceText = slot[1].trim();
+  const shown = priceText.match(/^(\d[\d\s.]*)\s*€/);
+  const price = shown ? num(shown[1]) : null;
+
+  return {
+    title,
+    description: $("p.whitespace-pre-line").first().text().trim() || null,
+    // "Maison à vendre Cavalaire-Sur-Mer - 350 m² - 7 pièces": the same words as
+    // the Product's `category`, which the priced path reads.
+    type: pageTitle.match(/^(.+?)\s+à vendre\b/i)?.[1].trim() ?? null,
+    agency: slot[2].trim(),
+    priceEur: price !== null && price > 0 ? Math.round(price) : null,
+    priceOnRequest: /^N\.?\s*C\.?$/i.test(priceText),
+    characteristics,
+  };
+}
 
 /**
  * Area, rooms and bedrooms from the rendered page.
