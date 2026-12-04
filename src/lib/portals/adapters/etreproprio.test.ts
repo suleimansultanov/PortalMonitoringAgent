@@ -289,7 +289,26 @@ test("on a priced page the same passage reads the price the Product states", () 
   assert.equal(facts.priceEur, 445000);
   assert.equal(facts.priceOnRequest, false);
   assert.equal(facts.agency, "Swixim Golfe de Saint-Tropez");
-  assert.deepEqual(facts.characteristics, { areaM2: 64, landM2: null, rooms: 3 });
+  assert.deepEqual(facts.characteristics, { found: true, areaM2: 64, landM2: null, rooms: 3 });
+});
+
+test("a priced flat takes its own figures, not a neighbour's plot from the similar-listings strip", () => {
+  /**
+   * Stored before 2026-11-30 as 6 rooms and a 377 m² plot: the page-wide
+   * reading found both in the strip of other homes. Its own block says
+   * "Surface 64 m² Pièces 3" and names no plot.
+   */
+  const html = fs.readFileSync(path.join(HERE, "../__fixtures__/etreproprio-27467187-priced.html"), "utf8");
+  const res = etreproprioAdapter.parse(
+    html,
+    "https://www.etreproprio.com/immobilier-27467187-vente-cavalaire-sur-mer-ravissant-t3-contemporain-au-calme-proche-mer-cavalaire-sur-mer",
+  );
+  assert.ok("listing" in res);
+  assert.equal(res.listing.priceEur, 445000);
+  assert.equal(res.listing.areaM2, 64);
+  assert.equal(res.listing.rooms, 3);
+  assert.equal(res.listing.landM2, null);
+  assert.equal(res.listing.noLandStated, true, "a stated absence, so a stored stranger's plot can be taken back");
 });
 
 test("a page with neither a Product nor an advert still fails", () => {

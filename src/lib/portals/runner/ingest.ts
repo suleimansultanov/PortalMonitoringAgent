@@ -325,6 +325,7 @@ export async function ingestListing(
     areaM2: parsed.areaM2,
     availability: parsed.availability,
     abroad: outsideTheMarket,
+    noLandStated: parsed.noLandStated,
   });
 
   return { externalId, status: "ingested", listingId: written.listingId, events: written.events };
@@ -410,7 +411,7 @@ async function reconcile(
   incoming: Incoming,
   parseStatus: "ok" | "partial",
   first: StoredListing | null,
-  parsed: { areaM2: number | null; availability: string | null; abroad: string | null },
+  parsed: { areaM2: number | null; availability: string | null; abroad: string | null; noLandStated?: boolean },
 ): Promise<{ listingId: string; events: string[] }> {
   let existing = first;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -438,7 +439,7 @@ async function writeOnce(
   incoming: Incoming,
   parseStatus: "ok" | "partial",
   existing: StoredListing | null,
-  parsed: { areaM2: number | null; availability: string | null; abroad: string | null },
+  parsed: { areaM2: number | null; availability: string | null; abroad: string | null; noLandStated?: boolean },
 ): Promise<{ listingId: string; events: string[] } | null> {
   const before = existing ? stateOf(existing) : null;
 
@@ -470,6 +471,8 @@ async function writeOnce(
        * dataset.
        */
       const patch = mergeParsed(existing as unknown as Record<string, unknown>, incoming);
+      // The one null that is a statement: the page says there is no plot.
+      if (parsed.noLandStated && existing.landM2 !== null) patch.landM2 = null;
       const [row] = await tx
         .update(portalListings)
         .set({

@@ -238,6 +238,7 @@ export const etreproprioAdapter: PortalAdapter = {
      */
 
     applyDomFields(html, listing);
+    applyOwnCharacteristics(html, listing);
     applyCommuneFromUrl(url, listing);
 
     const missing: string[] = [];
@@ -285,22 +286,63 @@ function parseFromPage(html: string, url: string, externalId: string): ParseResu
   };
 
   applyDomFields(html, listing);
-  /**
-   * The advert's own "Caractéristiques" block wins over the page-wide reading:
-   * that one also reads the "similar listings" strip, and on 2026-11-30 gave a
-   * 7-room villa 12 rooms ("Cannes 12 pièces") and a flat a 377 m² plot. Only
-   * here for now; the priced path still reads the page — see the note there.
-   */
-  const c = facts.characteristics;
-  listing.areaM2 = c.areaM2 ?? listing.areaM2;
-  listing.landM2 = c.areaM2 !== null ? c.landM2 : listing.landM2;
-  listing.rooms = c.rooms ?? listing.rooms;
+  applyOwnCharacteristics(html, listing);
   applyCommuneFromUrl(url, listing);
 
   const missing: string[] = [];
   if (listing.priceEur === null) missing.push("priceEur");
   if (listing.areaM2 === null) missing.push("areaM2");
   return missing.length === 0 ? { status: "ok", listing } : { status: "partial", listing, missing };
+}
+
+/** The visible text of a page: what a reader sees, without scripts or Nuxt's data. */
+function visibleText($: cheerio.CheerioAPI): string {
+  $("script, style, noscript").remove();
+  return $("body").text().replace(/\s+/g, " ");
+}
+
+type Characteristics = { found: boolean; areaM2: number | null; landM2: number | null; rooms: number | null };
+
+/**
+ * The advert's own "Caractéristiques" block:
+ * "Caractéristiques 83240 Cavalaire-Sur-Mer Surface 350 m² Terrain 1 513 m² Pièces 7 DPE …".
+ * "Terrain" appears only when the advert has a plot.
+ */
+export function characteristicsOf(text: string): Characteristics {
+  const block = text.match(/Caractéristiques\s*(.{0,200}?)\s*DPE/)?.[1];
+  if (!block) return { found: false, areaM2: null, landM2: null, rooms: null };
+  const figure = (re: RegExp) => {
+    const n = num(block.match(re)?.[1] ?? null);
+    return n !== null && n > 0 ? n : null;
+  };
+  return {
+    found: true,
+    areaM2: figure(/Surface\s*(\d[\d\s.,]*?)\s*m²/),
+    landM2: figure(/Terrain\s*(\d[\d\s.,]*?)\s*m²/),
+    rooms: figure(/Pièces\s*(\d+)/),
+  };
+}
+
+/**
+ * The advert's own figures win over the page-wide reading of `applyDomFields`.
+ *
+ * That reading searches the whole page for the first "terrain … m²", "… m²" and
+ * "… pièces", and every advert page also carries a "similar listings" strip of
+ * other homes ("Villa à Ramatuelle … Terrain 3 750 m²"). An advert with no plot
+ * of its own took the first stranger's: on 2026-11-30, 1 398 of 1 730 live flats
+ * had a plot, the same figures in several communes at once (350 m² on 53 flats
+ * in six communes, 724 m² on 51), and a 7-room villa read 12 rooms from a Cannes
+ * listing. It had been so since the adapter was written (28 Aug), growing with
+ * the strip. Where the block is found, its plot is the answer — none included.
+ * Where it is not, the page-wide reading stands, as before.
+ */
+function applyOwnCharacteristics(html: string, listing: RawListing): void {
+  const c = characteristicsOf(visibleText(cheerio.load(html)));
+  if (!c.found) return;
+  listing.areaM2 = c.areaM2 ?? listing.areaM2;
+  listing.landM2 = c.landM2;
+  listing.noLandStated = c.landM2 === null;
+  listing.rooms = c.rooms ?? listing.rooms;
 }
 
 /** What an advert page states outside its JSON-LD. Null when it is not an advert page. */
@@ -311,28 +353,15 @@ export function pageFacts(html: string): {
   agency: string;
   priceEur: number | null;
   priceOnRequest: boolean;
-  characteristics: { areaM2: number | null; landM2: number | null; rooms: number | null };
+  characteristics: Characteristics;
 } | null {
   const $ = cheerio.load(html);
   const pageTitle = $("title").first().text().trim();
-  $("script, style, noscript").remove();
-
   const title = $("h1").first().text().replace(/\s+/g, " ").trim();
-  const text = $("body").text().replace(/\s+/g, " ");
+  const text = visibleText($);
   const slot = text.match(/Signaler cette annonce\s*(.{1,60}?)\s*Ce bien est proposé par\s*(.{1,80}?)\s*Contacter l'agence/);
   if (!title || !slot) return null;
-
-  // "Caractéristiques 83240 Cavalaire-Sur-Mer Surface 350 m² Terrain 1 513 m² Pièces 7 DPE …"
-  const block = text.match(/Caractéristiques\s*(.{0,200}?)\s*DPE/)?.[1] ?? "";
-  const figure = (re: RegExp) => {
-    const n = num(block.match(re)?.[1] ?? null);
-    return n !== null && n > 0 ? n : null;
-  };
-  const characteristics = {
-    areaM2: figure(/Surface\s*(\d[\d\s.,]*?)\s*m²/),
-    landM2: figure(/Terrain\s*(\d[\d\s.,]*?)\s*m²/),
-    rooms: figure(/Pièces\s*(\d+)/),
-  };
+  const characteristics = characteristicsOf(text);
 
   const priceText = slot[1].trim();
   const shown = priceText.match(/^(\d[\d\s.]*)\s*€/);

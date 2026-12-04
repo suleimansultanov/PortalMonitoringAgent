@@ -486,6 +486,11 @@ export async function reparse(args: Args): Promise<void> {
       consider("priceEur", p.priceEur);
       consider("areaM2", p.areaM2 === null ? null : String(p.areaM2));
       consider("landM2", p.landM2 === null ? null : String(p.landM2));
+      // The one null written: the page states there is no plot (see RawListing.noLandStated).
+      if (p.noLandStated && row.landM2 !== null) {
+        patch.landM2 = null;
+        changes.set("landM2", (changes.get("landM2") ?? 0) + 1);
+      }
       consider("rooms", p.rooms);
       consider("bedrooms", p.bedrooms);
       consider("bathrooms", p.bathrooms);
@@ -655,7 +660,8 @@ export async function reparse(args: Args): Promise<void> {
       };
       const changed: string[] = [];
       for (const key of Object.keys(before)) {
-        if (after[key] === null || after[key] === undefined) continue;
+        const statedNone = key === "landM2" && p.noLandStated === true;
+        if ((after[key] === null || after[key] === undefined) && !statedNone) continue;
         if (before[key] === after[key]) continue;
         changed.push(key);
         differs.set(key, (differs.get(key) ?? 0) + 1);

@@ -58,6 +58,15 @@ export type RawListing = {
 
   areaM2: number | null;
   landM2: number | null;
+  /**
+   * True when the page itself states there is no plot — not merely that the
+   * parser found none. A null is never written over a stored value (ingest's
+   * `mergeParsed`, reparse), so without this a wrong plot could never be taken
+   * back. Set by Etreproprio, whose own block names "Terrain" only when there is
+   * one; until 2026-11-30 it read other homes' plots off the similar-listings
+   * strip onto 1 398 of 1 730 flats.
+   */
+  noLandStated?: boolean;
   rooms: number | null;
   bedrooms: number | null;
   bathrooms: number | null;
