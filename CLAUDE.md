@@ -129,6 +129,13 @@ before it went in: +135 cards back, ~13 new duplicates, welded 18 → 5.
   `stream-estate`, but the advert is on Belles Demeures, Leboncoin, Idealista…
   Show the portal read off the URL (`portalOf.ts`), never their source slug:
   they file every `.co.uk` domain as `co` — Rightmove hid behind it.
+- **Stream.Estate V2 is paused, not disabled (2026-12-19).** Out of credits
+  since 2026-11-23 (the beta ended; 1 credit per property returned), every
+  night aborted and failed the run. `collect.yml` leaves it out with
+  `--exclude`; `enabled` stays true, because resolve joins a disabled source's
+  rows by mandate only and its ~4 700 rows would split off their cards into
+  duplicates. Its rows stay active as they were on 22 Nov, and the client's
+  Data health stays red for the portals it carried — that is true, not a bug.
 - **Stream.Estate V1 is billed per property returned, on the client's card.**
   15 000 a month, EUR 0.003 each beyond. Every request goes through the meter
   in `portals/streamV1.ts` (ledger in `api_usage`, cap checked before each

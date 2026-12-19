@@ -23,8 +23,11 @@ import {
  * BILLING, in writing from Thomas at Stream.Estate (2026-10-05). On the paid
  * V1 API every result returned is one item, the same property returned again
  * is another, every webhook delivery is one, and count-only requests are
- * free. The V2 beta bills nothing while it lasts; `GET /account/api-usage`
- * shows our consumption and the written limit is 500 requests a minute.
+ * free. The V2 beta billed nothing; it ended in November 2026 (credits, one
+ * per property returned, €0.01 pay-as-you-go), our credits ran out on
+ * 2026-11-23, and the nightly leaves this source out since 2026-12-19
+ * (collect.yml, `--exclude`). `GET /account/api-usage` shows our consumption
+ * and the written limit is 500 requests a minute.
  * A full pass of the gulf is ~60 requests. NOTE for when the beta ends:
  * their `updatedAt` moves on every re-crawl (5 543 of 5 821 "changed" in one
  * day, measured 2026-10-06), so "fetch only what changed since yesterday"

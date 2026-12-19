@@ -196,7 +196,21 @@ jobs:
           #
           # A subtraction rather than a hand-written list of the other five, so
           # that a seventh portal is included by default rather than forgotten.
-          ARGS="$ARGS --exclude=superimmo"
+          #
+          # Stream.Estate V2 (`stream-estate`) is PAUSED since 2026-12-19: the
+          # account has had no credits since 2026-11-23, every night answered 0,
+          # aborted, and failed the run. Paused here and not by `enabled=false`
+          # on purpose: resolve treats a disabled source's rows as frozen and
+          # joins them by mandate only, so its 4 713 rows (on 3 358 cards) would
+          # split off into duplicates wherever no mandate holds them. Left
+          # enabled, its rows stay on their cards as they were on 2026-11-22.
+          # A run that names it in `sources` still reaches it (a probe once
+          # credits are bought). To resume: take it out of the `else` below.
+          if [ -n "$IN_SOURCES" ]; then
+            ARGS="$ARGS --exclude=superimmo"
+          else
+            ARGS="$ARGS --exclude=superimmo,stream-estate"
+          fi
           # Unquoted on purpose: ARGS is several flags and has to split into
           # them, exactly as it did when the inputs were pasted in.
           npm run nightly -- $ARGS
